@@ -28,6 +28,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { launch, newPage } from './headless.mjs'
 import { comparePng } from './pngdiff.mjs'
+import { seedDemo } from './audit-demo.mjs'
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const BASELINE = 'design/audit-baseline.json'
@@ -46,7 +47,8 @@ export const PAGES = [
 
 /**
  * States: a page after a few steps, for what only shows after a key or a click (dialogs, the palette, a search, an
- * open checklist item). Each step: { key, mods } a key press, { click } a CSS selector, { type } text into the focus.
+ * open checklist item). Each step: { key, mods } a key press, { click } a CSS selector, { optional } a click that may
+ * find nothing (a narrow window shows the chat by itself), { type } text into the focus.
  */
 export const STATES = [
   ['palette', '#/', [{ key: 'k', mods: ['meta'] }]],
@@ -54,6 +56,8 @@ export const STATES = [
   ['accounts', '#/', [{ key: 'A', mods: ['shift'] }]],
   ['places', '#/', [{ key: 'P', mods: ['shift'] }]],
   ['settings-search', '#/settings/app', [{ click: '.settings-search input' }, { type: 'language' }]],
+  // A task's chat with its cards and the reply box. At 760 px the chat is open by itself and the row is not there.
+  ['task-chat', '#/', [{ click: '.side-list .srow[data-k="need"]', optional: true }]],
   ['design-setup-open', '#/design', [{ click: '.dg-rail .sr-head' }]],
 ]
 
@@ -155,6 +159,9 @@ export async function startTaskdesk() {
   // and the same pages locally as in CI).
   const home = path.join(data, 'home')
   fs.mkdirSync(home, { recursive: true })
+  // A few demo tasks and their chats: an ask card, a done card and a working task, so the audit sees a task row, a
+  // chat, a card and the reply box, not only empty lists (scripts/audit-demo.mjs).
+  seedDemo(data, Date.now(), ROOT)
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), TASKDESK_DATA: data, TASKDESK_PORT: String(port), TASKDESK_MODE: 'mac', TASKDESK_BROWSER: 'off', TASKDESK_WHATSAPP: 'off', TASKDESK_RETRO: 'off', TASKDESK_RELOGIN: 'off', TASKDESK_INBOX_SYNC: 'off', TASKDESK_PRICES: 'off', TASKDESK_VERSION_CHECK: 'off', TASKDESK_PUSH_RELAY: 'off', TASKDESK_REPORT_URL: 'off', TASKDESK_CLEANUP: 'off', TASKDESK_PRIVATE: '0' }
   delete env.TASKDESK_SOCKET
   for (const k of Object.keys(env)) if (/^(CLAUDE_|ANTHROPIC_|TASKDESK_ACCOUNT_|TASKDESK_SECRET_)/.test(k)) delete env[k]
@@ -202,7 +209,10 @@ export async function runAudit({ only = null, shots = null } = {}) {
         for (const st of steps) {
           if (st.key) await page.key(st.key, st.mods)
           else if (st.type) await page.type(st.type)
-          else if (st.click && !(await page.eval(sel => { const el = document.querySelector(sel); el?.focus?.(); el?.click(); return !!el }, st.click))) at('state-missing', st.click, 'nothing to click')
+          else if (st.click) {
+            const found = await page.eval(sel => { const el = document.querySelector(sel); el?.focus?.(); el?.click(); return !!el }, st.click)
+            if (!found && !st.optional) at('state-missing', st.click, 'nothing to click')
+          }
           await new Promise(r => setTimeout(r, 350))
         }
         for (const f of await page.eval(pageChecks, names)) at(f.rule, f.el, f.detail)
